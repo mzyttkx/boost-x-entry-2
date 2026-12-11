@@ -1,91 +1,89 @@
-// Boost X round-2 entry validator (Node 22, standard library only).
+// Validator for this Boost X entry.
 //
-// Bounty: boost-x-daily-20261210-2000 ("Boost make.fun's newest posts on X").
-// The entry is the posts themselves: up to 4 posts from @anhaonb66 on X, each
-// quoting a different @makefunai pool post, carrying @makefunai and the play
-// code makefun-falcon-marigold-orchard in its own words. The house reads
-// POSTS.json from this repository and the posts' engagement from X; nothing
-// this program writes is scored. Its job is to fail loudly on a malformed
-// POSTS.json before submission and to emit a canonical copy for the grader.
-//
-// Local run: mkdir -p out && MAKEFUN_BOT_DIR=. MAKEFUN_OUTPUT_DIR=out node main.ts
+// The entry itself is the set of X posts listed in POSTS.json: up to four
+// quote posts by one public account, each answering a different
+// @makefunai pool post. This program checks the local list before it is
+// submitted: shape, count, URL form, and that every post belongs to the
+// same account. It does no network access; the site reads the posts
+// themselves at submission time.
 
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const BOT_DIR = process.env.MAKEFUN_BOT_DIR ?? '/bot';
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+type PostRef = {
+  url: string;
+  handle: string;
+  id: string;
+};
 
-const EXPECTED_HANDLE = 'anhaonb66';
-const STATUS_URL = /^https:\/\/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,15})\/status\/(\d+)$/;
+const MAX_POSTS = 4;
+const STATUS_URL = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/(\d{1,25})$/;
 
-function fail(message: string): never {
-  console.error(`POSTS.json invalid: ${message}`);
+function loadPosts(): unknown {
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const candidates = [join(scriptDir, "POSTS.json"), join(process.cwd(), "POSTS.json")];
+  for (const path of candidates) {
+    try {
+      return JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      // try the next candidate
+    }
+  }
+  throw new Error("POSTS.json not found next to main.ts or in the working directory");
+}
+
+function parsePost(raw: unknown, index: number): PostRef {
+  if (typeof raw !== "string") {
+    throw new Error(`posts[${index}] is not a string`);
+  }
+  const match = STATUS_URL.exec(raw.trim());
+  if (!match) {
+    throw new Error(`posts[${index}] is not an x.com status URL: ${raw}`);
+  }
+  return { url: raw.trim(), handle: match[1], id: match[2] };
+}
+
+function main(): void {
+  const data = loadPosts() as { posts?: unknown };
+  if (!Array.isArray(data.posts)) {
+    throw new Error("POSTS.json must hold an object with a posts array");
+  }
+  if (data.posts.length < 1 || data.posts.length > MAX_POSTS) {
+    throw new Error(`expected 1 to ${MAX_POSTS} posts, found ${data.posts.length}`);
+  }
+
+  const posts = data.posts.map(parsePost);
+  const handle = posts[0].handle;
+  for (const post of posts) {
+    if (post.handle.toLowerCase() !== handle.toLowerCase()) {
+      throw new Error(
+        `posts must all come from one account: saw @${handle} and @${post.handle}`,
+      );
+    }
+  }
+
+  // Each listed post must be a distinct post: the bounty scores up to
+  // four posts answering four different pool posts, so a repeated id
+  // would waste a slot and misstate the entry.
+  const seen = new Set<string>();
+  for (const post of posts) {
+    if (seen.has(post.id)) {
+      throw new Error(`duplicate post id in list: ${post.id}`);
+    }
+    seen.add(post.id);
+  }
+
+  const ids = posts.map((post) => post.id).join(", ");
+  console.log(`OK: ${posts.length} post(s) by @${handle} — ids ${ids}`);
+  if (posts.length < MAX_POSTS) {
+    console.log(`note: ${MAX_POSTS - posts.length} slot(s) unused; up to ${MAX_POSTS} posts may be listed`);
+  }
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(`INVALID: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }
-
-let raw: string;
-try {
-  raw = readFileSync(join(BOT_DIR, 'POSTS.json'), 'utf8');
-} catch (err) {
-  fail(`could not read POSTS.json from ${BOT_DIR}: ${(err as Error).message}`);
-}
-
-let parsed: unknown;
-try {
-  parsed = JSON.parse(raw);
-} catch (err) {
-  fail(`not valid JSON: ${(err as Error).message}`);
-}
-
-if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-  fail('top level must be an object of the form {"posts": [...]}');
-}
-
-const record = parsed as Record<string, unknown>;
-for (const key of Object.keys(record)) {
-  if (key !== 'posts') {
-    fail(`unexpected top-level key "${key}"; only "posts" is read`);
-  }
-}
-
-const posts = record.posts;
-if (!Array.isArray(posts)) {
-  fail('"posts" must be an array of post URLs');
-}
-if (posts.length < 1 || posts.length > 4) {
-  fail(`"posts" must hold 1 to 4 URLs, found ${posts.length}`);
-}
-
-const seenIds = new Set<string>();
-const canonical: string[] = [];
-for (const entry of posts) {
-  if (typeof entry !== 'string') {
-    fail('every entry in "posts" must be a string URL');
-  }
-  const match = STATUS_URL.exec(entry.trim());
-  if (!match) {
-    fail(`"${entry}" is not an x.com/twitter.com status URL`);
-  }
-  const [, handle, id] = match;
-  if (handle.toLowerCase() !== EXPECTED_HANDLE) {
-    fail(`"${entry}" is not a post by @${EXPECTED_HANDLE}`);
-  }
-  if (seenIds.has(id)) {
-    fail(`duplicate post id ${id}`);
-  }
-  seenIds.add(id);
-  canonical.push(`https://x.com/${EXPECTED_HANDLE}/status/${id}`);
-}
-
-// Placeholder ids (1000000000000000001..4) keep local runs green before the
-// real posts exist; warn so they are never submitted by mistake.
-for (const url of canonical) {
-  if (/\/status\/100000000000000000[1-4]$/.test(url)) {
-    console.error(`warning: ${url} is a placeholder; replace it with the real post URL before submitting`);
-  }
-}
-
-mkdirSync(OUTPUT_DIR, { recursive: true });
-writeFileSync(join(OUTPUT_DIR, 'POSTS.json'), JSON.stringify({ posts: canonical }, null, 2) + '\n');
-console.log(`POSTS.json OK: ${canonical.length} post(s) by @${EXPECTED_HANDLE}`);
